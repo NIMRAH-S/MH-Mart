@@ -1,0 +1,62 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper: is the requester an admin? Checked by reading their OWN user doc.
+    function isAdmin() {
+      return request.auth != null &&
+             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true;
+    }
+
+    // ---------------- USERS ----------------
+    match /users/{userId} {
+      // A user can read only their own profile. Admins can read any profile
+      // (useful if you ever build an admin "manage customers" screen).
+      allow read: if request.auth != null &&
+                     (request.auth.uid == userId || isAdmin());
+
+      // A user can create their OWN profile doc only, and only as a non-admin.
+      // This runs at signup (authService.ts) and on first Google sign-in.
+      allow create: if request.auth != null &&
+                       request.auth.uid == userId &&
+                       request.resource.data.isAdmin == false;
+
+      // A user may update only their own profile, and may NEVER change isAdmin.
+      // (isAdmin can only be flipped manually by you in the Firebase console,
+      // which uses admin credentials and bypasses these rules entirely.)
+      allow update: if request.auth != null &&
+                       request.auth.uid == userId &&
+                       request.resource.data.isAdmin == resource.data.isAdmin;
+
+      // Nobody deletes user profiles from the client.
+      allow delete: if false;
+    }
+
+    // ---------------- ORDERS ----------------
+    match /orders/{orderId} {
+      // Guests AND logged-in users can place an order (matches current
+      // guest-checkout behavior in submitOrder()). No update/delete from
+      // the client once placed - that protects order integrity.
+      allow create: if true;
+
+      // Only admins can read the orders list (admin dashboard / subscribeOrders).
+      // Regular customers and guests cannot browse other people's orders.
+      allow read: if isAdmin();
+
+      allow update, delete: if isAdmin();
+    }
+
+    // ---------------- PRODUCTS ----------------
+    match /products/{productId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Deny everything else by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
